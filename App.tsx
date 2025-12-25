@@ -5,12 +5,68 @@ import {
   Button,
   ActivityIndicator,
   StyleSheet,
-  Platform,
   Alert,
+  Image,
+  Platform,
 } from 'react-native';
 import * as ort from 'onnxruntime-react-native';
 import RNFS from 'react-native-fs';
 import base64 from 'react-native-base64';
+import { launchImageLibrary } from 'react-native-image-picker';
+import ImageResizer from 'react-native-image-resizer';
+import jpeg from 'jpeg-js';
+import { Buffer } from 'buffer';
+
+(global as any).Buffer = Buffer;
+
+const INPUT_SHAPE = [1, 3, 224, 224] as const;
+const INPUT_TYPE = 'float32';
+
+// Replace with your 38-class names
+const MODEL_CLASSES = [
+  'Apple___Apple_scab',
+  'Apple___Black_rot',
+  'Apple___Cedar_apple_rust',
+  'Apple___healthy',
+  'Blueberry___healthy',
+  'Cherry_(including_sour)___Powdery_mildew',
+  'Cherry_(including_sour)___healthy',
+  'Corn_(maize)___Cercospora_leaf_spot Gray_leaf_spot',
+  'Corn_(maize)___Common_rust_',
+  'Corn_(maize)___Northern_Leaf_Blight',
+  'Corn_(maize)___healthy',
+  'Grape___Black_rot',
+  'Grape___Esca_(Black_Measles)',
+  'Grape___Leaf_blight_(Isariopsis_Leaf_Spot)',
+  'Grape___healthy',
+  'Orange___Haunglongbing_(Citrus_greening)',
+  'Peach___Bacterial_spot',
+  'Peach___healthy',
+  'Pepper,_bell___Bacterial_spot',
+  'Pepper,_bell___healthy',
+  'Potato___Early_blight',
+  'Potato___Late_blight',
+  'Potato___healthy',
+  'Raspberry___healthy',
+  'Soybean___healthy',
+  'Squash___Powdery_mildew',
+  'Strawberry___Leaf_scorch',
+  'Strawberry___healthy',
+  'Tomato___Bacterial_spot',
+  'Tomato___Early_blight',
+  'Tomato___Late_blight',
+  'Tomato___Leaf_Mold',
+  'Tomato___Septoria_leaf_spot',
+  'Tomato___Spider_mites Two-spotted_spider_mite',
+  'Tomato___Target_Spot',
+  'Tomato___Tomato_Yellow_Leaf_Curl_Virus',
+  'Tomato___Tomato_mosaic_virus',
+  'Tomato___healthy',
+];
+
+// PyTorch normalization
+const MEAN = [0.485, 0.456, 0.406];
+const STD = [0.229, 0.224, 0.225];
 
 function base64toUint8Array(base64String: string) {
   const binaryString = base64.decode(base64String);
@@ -22,42 +78,45 @@ function base64toUint8Array(base64String: string) {
   return bytes;
 }
 
-const App = () => {
+export default function App() {
   const [session, setSession] = useState<ort.InferenceSession | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [imageUri, setImageUri] = useState<string | null>(null);
+  const [prediction, setPrediction] = useState<string | null>(null);
+  const [confidence, setConfidence] = useState<number | null>(null);
 
   useEffect(() => {
     const initializeModel = async () => {
       setIsLoading(true);
-      setError(null);
-
       try {
-        let modelBase64: string;
+        console.log('Initializing model...');
         const ortFileName = 'models/plant_classifier.ort';
+        let modelBase64: string;
 
         if (Platform.OS === 'android') {
+          console.log('Loading model from assets (Android)');
           modelBase64 = await RNFS.readFileAssets(ortFileName, 'base64');
         } else {
           const ortPath = `${RNFS.MainBundlePath}/${ortFileName}`;
-          const fileExists = await RNFS.exists(ortPath);
-          if (!fileExists) {
-            throw new Error(`Model file not found at: ${ortPath}`);
-          }
+          console.log('Loading model from bundle (iOS)', ortPath);
+          if (!(await RNFS.exists(ortPath)))
+            throw new Error(`Model not found at ${ortPath}`);
           modelBase64 = await RNFS.readFile(ortPath, 'base64');
         }
 
-        const modelArrayBuffer = base64toUint8Array(modelBase64);
-        const inferenceSession = await ort.InferenceSession.create(
-          modelArrayBuffer,
-        );
+        console.log('Decoding model buffer...');
+        const buffer = base64toUint8Array(modelBase64);
 
-        setSession(inferenceSession);
-      } catch (e: unknown) {
+        console.log('Creating ONNX runtime session...');
+        const s = await ort.InferenceSession.create(buffer);
+        setSession(s);
+        console.log('Model loaded successfully');
+      } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
-        const errorMessage = `Failed to initialize model: ${msg}`;
-        setError(errorMessage);
-        Alert.alert('Model Error', errorMessage);
+        console.error('Model load error:', msg);
+        setError(msg);
+        Alert.alert('Model Error', msg);
       } finally {
         setIsLoading(false);
       }
@@ -66,70 +125,120 @@ const App = () => {
     initializeModel();
   }, []);
 
-  const runInference = async () => {
-    if (!session) {
-      Alert.alert('Inference Error', 'Model not loaded yet.');
-      return;
-    }
+  const selectImage = async () => {
+    setPrediction(null);
+    setConfidence(null);
+    setImageUri(null);
 
-    try {
-      const inputName = session.inputNames[0];
-      if (!inputName) {
-        throw new Error('Could not find input name for the model.');
-      }
-
-      const inputShape = [1, 3, 224, 224];
-      const inputType = 'float32';
-      const flatSize = inputShape.reduce((a, b) => a * b, 1);
-
-      const inputData = new Float32Array(flatSize).fill(0.5);
-
-      const inputTensor = new ort.Tensor(inputType, inputData, inputShape);
-
-      const feeds: Record<string, ort.Tensor> = {
-        [inputName]: inputTensor,
-      };
-
-      const outputData = await session.run(feeds);
-      console.log('Inference output:', outputData);
-      Alert.alert('Inference Success', 'Check console logs for output.');
-    } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : String(e);
-      const errorMessage = `Error during inference: ${msg}`;
-      setError(errorMessage);
-      Alert.alert('Inference Error', errorMessage);
+    const result = await launchImageLibrary({
+      mediaType: 'photo',
+      quality: 0.8,
+    });
+    if (result.assets && result.assets[0]?.uri) {
+      setImageUri(result.assets[0].uri);
     }
   };
 
-  if (isLoading) {
+  const processImageToTensor = async (uri: string): Promise<Float32Array> => {
+    const resized = await ImageResizer.createResizedImage(
+      uri,
+      224,
+      224,
+      'JPEG',
+      100,
+    );
+
+    const base64Data = await RNFS.readFile(resized.uri, 'base64');
+    const raw = jpeg.decode(Buffer.from(base64Data, 'base64'), {
+      useTArray: true,
+    });
+
+    const floatData = new Float32Array(3 * 224 * 224);
+
+    for (let i = 0; i < 224 * 224; i++) {
+      // Normalize using PyTorch mean/std
+      floatData[i] = (raw.data[i * 4] / 255 - MEAN[0]) / STD[0]; // R
+      floatData[i + 224 * 224] = (raw.data[i * 4 + 1] / 255 - MEAN[1]) / STD[1]; // G
+      floatData[i + 2 * 224 * 224] =
+        (raw.data[i * 4 + 2] / 255 - MEAN[2]) / STD[2]; // B
+    }
+
+    return floatData;
+  };
+
+  const softmax = (arr: Float32Array): number[] => {
+    const max = Math.max(...arr);
+    const exps = arr.map(v => Math.exp(v - max));
+    const sum = exps.reduce((a, b) => a + b, 0);
+    return exps.map(v => v / sum);
+  };
+
+  const runInference = async () => {
+    if (!session || !imageUri) {
+      Alert.alert('Error', 'Model or image missing');
+      return;
+    }
+    setIsLoading(true);
+    try {
+      console.log('Running inference on image:', imageUri);
+      const inputName = session.inputNames[0];
+      const inputData = await processImageToTensor(imageUri);
+      const tensor = new ort.Tensor(INPUT_TYPE, inputData, INPUT_SHAPE);
+      const output = await session.run({ [inputName]: tensor });
+      const outTensor = output[session.outputNames[0]];
+
+      if (!outTensor?.cpuData) throw new Error('Invalid output tensor');
+
+      const probs = softmax(outTensor.cpuData as Float32Array);
+      let maxIndex = 0;
+      let maxProb = probs[0];
+      for (let i = 1; i < probs.length; i++) {
+        if (probs[i] > maxProb) {
+          maxProb = probs[i];
+          maxIndex = i;
+        }
+      }
+
+      console.log('Predicted class index:', maxIndex, 'prob:', maxProb);
+      setPrediction(MODEL_CLASSES[maxIndex]);
+      setConfidence(maxProb * 100);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      console.error('Inference error:', msg);
+      setError(msg);
+      Alert.alert('Inference Error', msg);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  if (isLoading)
     return (
       <View style={styles.container}>
         <ActivityIndicator size="large" />
-        <Text>Loading Model...</Text>
+        <Text>Loading…</Text>
       </View>
     );
-  }
-
-  if (error) {
-    return (
-      <View style={styles.container}>
-        <Text style={styles.errorText}>{error}</Text>
-        <Button title="Retry" onPress={() => {}} />
-      </View>
-    );
-  }
 
   return (
     <View style={styles.container}>
-      <Text style={styles.title}>ML Model App</Text>
+      <Text style={styles.title}>Plant Disease Classifier</Text>
+      {imageUri && <Image source={{ uri: imageUri }} style={styles.image} />}
+      <Button title="Select Image" onPress={selectImage} />
       <Button
-        title="Run Inference"
+        title="Run Prediction"
         onPress={runInference}
-        disabled={!session}
+        disabled={!session || !imageUri}
       />
+      {prediction && (
+        <Text style={styles.result}>
+          Prediction: {prediction} ({confidence?.toFixed(2)}%)
+        </Text>
+      )}
+      {error && <Text style={styles.error}>{error}</Text>}
     </View>
   );
-};
+}
 
 const styles = StyleSheet.create({
   container: {
@@ -138,16 +247,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     padding: 20,
   },
-  title: {
-    fontSize: 24,
-    fontWeight: 'bold',
-    marginBottom: 20,
-  },
-  errorText: {
-    color: 'red',
-    textAlign: 'center',
-    marginBottom: 15,
-  },
+  title: { fontSize: 24, fontWeight: 'bold', marginBottom: 15 },
+  image: { width: 200, height: 200, marginVertical: 15, borderRadius: 8 },
+  result: { marginTop: 20, fontSize: 18, fontWeight: 'bold' },
+  error: { color: 'red', marginTop: 10 },
 });
-
-export default App;
