@@ -22,7 +22,6 @@ import { Buffer } from 'buffer';
 const INPUT_SHAPE = [1, 3, 224, 224] as const;
 const INPUT_TYPE = 'float32';
 
-// Replace with your 38-class names
 const MODEL_CLASSES = [
   'Apple___Apple_scab',
   'Apple___Black_rot',
@@ -64,7 +63,6 @@ const MODEL_CLASSES = [
   'Tomato___healthy',
 ];
 
-// PyTorch normalization
 const MEAN = [0.485, 0.456, 0.406];
 const STD = [0.229, 0.224, 0.225];
 
@@ -85,33 +83,43 @@ export default function App() {
   const [imageUri, setImageUri] = useState<string | null>(null);
   const [prediction, setPrediction] = useState<string | null>(null);
   const [confidence, setConfidence] = useState<number | null>(null);
+  const [loadTime, setLoadTime] = useState<number | null>(null);
+  const [inferenceTime, setInferenceTime] = useState<number | null>(null);
 
   useEffect(() => {
     const initializeModel = async () => {
       setIsLoading(true);
       try {
         console.log('Initializing model...');
+        const startTime = Date.now();
+
         const ortFileName = 'models/plant_classifier.ort';
         let modelBase64: string;
 
         if (Platform.OS === 'android') {
-          console.log('Loading model from assets (Android)');
           modelBase64 = await RNFS.readFileAssets(ortFileName, 'base64');
         } else {
           const ortPath = `${RNFS.MainBundlePath}/${ortFileName}`;
-          console.log('Loading model from bundle (iOS)', ortPath);
           if (!(await RNFS.exists(ortPath)))
             throw new Error(`Model not found at ${ortPath}`);
           modelBase64 = await RNFS.readFile(ortPath, 'base64');
         }
 
-        console.log('Decoding model buffer...');
         const buffer = base64toUint8Array(modelBase64);
 
-        console.log('Creating ONNX runtime session...');
-        const s = await ort.InferenceSession.create(buffer);
+        // NOTE: test if it's really slower on GPU ?
+        // const executionProviders = Platform.select({
+        //   android: ['nnapi'],
+        //   ios: ['coreml'],
+        //   default: ['cpu'],
+        // })!;
+
+        const s = await ort.InferenceSession.create(buffer, {
+          // executionProviders,
+          graphOptimizationLevel: 'all',
+        });
         setSession(s);
-        console.log('Model loaded successfully');
+        setLoadTime(Date.now() - startTime);
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         console.error('Model load error:', msg);
@@ -129,6 +137,7 @@ export default function App() {
     setPrediction(null);
     setConfidence(null);
     setImageUri(null);
+    setInferenceTime(null);
 
     const result = await launchImageLibrary({
       mediaType: 'photo',
@@ -147,16 +156,13 @@ export default function App() {
       'JPEG',
       100,
     );
-
     const base64Data = await RNFS.readFile(resized.uri, 'base64');
     const raw = jpeg.decode(Buffer.from(base64Data, 'base64'), {
       useTArray: true,
     });
-
     const floatData = new Float32Array(3 * 224 * 224);
 
     for (let i = 0; i < 224 * 224; i++) {
-      // Normalize using PyTorch mean/std
       floatData[i] = (raw.data[i * 4] / 255 - MEAN[0]) / STD[0]; // R
       floatData[i + 224 * 224] = (raw.data[i * 4 + 1] / 255 - MEAN[1]) / STD[1]; // G
       floatData[i + 2 * 224 * 224] =
@@ -178,9 +184,10 @@ export default function App() {
       Alert.alert('Error', 'Model or image missing');
       return;
     }
+
     setIsLoading(true);
     try {
-      console.log('Running inference on image:', imageUri);
+      const startTime = Date.now();
       const inputName = session.inputNames[0];
       const inputData = await processImageToTensor(imageUri);
       const tensor = new ort.Tensor(INPUT_TYPE, inputData, INPUT_SHAPE);
@@ -199,9 +206,9 @@ export default function App() {
         }
       }
 
-      console.log('Predicted class index:', maxIndex, 'prob:', maxProb);
       setPrediction(MODEL_CLASSES[maxIndex]);
       setConfidence(maxProb * 100);
+      setInferenceTime(Date.now() - startTime);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       console.error('Inference error:', msg);
@@ -235,6 +242,8 @@ export default function App() {
           Prediction: {prediction} ({confidence?.toFixed(2)}%)
         </Text>
       )}
+      {loadTime && <Text>Model load time: {loadTime} ms</Text>}
+      {inferenceTime && <Text>Inference time: {inferenceTime} ms</Text>}
       {error && <Text style={styles.error}>{error}</Text>}
     </View>
   );
